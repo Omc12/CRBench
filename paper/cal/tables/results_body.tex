@@ -1,0 +1,21 @@
+\begin{tabular}{@{}l c cc c ccc ccc ccc@{}}
+\toprule
+ & & & & & \multicolumn{3}{c}{\textbf{Gemma 4 E2B}} & \multicolumn{3}{c}{\textbf{Gemma 4 E4B}} & \multicolumn{3}{c}{\textbf{Qwen2.5 7B}} \\
+\cmidrule(lr){6-8}\cmidrule(lr){9-11}\cmidrule(lr){12-14}
+\textbf{Method} & \textbf{Bits} & $b_{\mathrm{eff}}$ & Meta (\%) & Res.\,KV & Acc.\ (\%) & TTFT & Dec. & Acc.\ (\%) & TTFT & Dec. & Acc.\ (\%) & TTFT & Dec. \\
+\midrule
+KIVI & 4 & 4.51--4.55 & 10.9--11.1 & 1.00$\times^{a}$ & 58.3 {\scriptsize[47, 69]} & 0.98 & 0.96 & 76.7 {\scriptsize[68, 85]} & 1.00 & 0.99 & 75.6 {\scriptsize[66, 84]} & 1.00 & 0.96 \\
+Low-Rank & 4 & 4.05--4.19 & 1.1--4.1 & 1.00$\times^{a}$ & 23.7 {\scriptsize[14, 34]} & 1.14 & 0.97 & 46.9 {\scriptsize[36, 58]} & 1.20 & 1.03 & 25.3 {\scriptsize[15, 36]} & 1.32 & 1.03 \\
+SnapKV & 4 & 4.00--4.01 & 0.1--0.2 & 0.27--0.39$\times$ & 59.2 {\scriptsize[48, 70]} & 1.10 & 1.02 & 74.2 {\scriptsize[65, 82]} & 4.69 & 0.85 & 71.1 {\scriptsize[61, 81]} & 1.82 & 1.31 \\
+StreamingLLM & 4 & 4.00--4.01 & 0.1--0.2 & 0.27--0.39$\times$ & 12.0 {\scriptsize[5, 20]} & 1.06 & 1.07 & 11.9 {\scriptsize[4, 20]} & 1.08 & 1.07 & 35.3 {\scriptsize[24, 48]} & 1.01 & 1.88 \\
+KV-Merge & 4 & 4.02--4.05 & 0.2--0.4 & 0.26--0.38$\times$ & 3.2 {\scriptsize[1, 6]} & 1.08 & 1.11 & 6.6 {\scriptsize[4, 10]} & 1.08 & 1.08 & 20.3 {\scriptsize[12, 30]} & 1.01 & 1.96 \\
+\midrule
+KIVI & 8 & 8.51--8.53 & 5.8--5.9 & 1.00$\times^{a}$ & 57.8 {\scriptsize[47, 68]} & 1.00 & 0.93 & 78.3 {\scriptsize[70, 86]} & 1.00 & 1.00 & 74.4 {\scriptsize[65, 84]} & 1.00 & 0.96 \\
+Low-Rank & 8 & 8.09--8.34 & 1.1--4.1 & 1.00$\times^{a}$ & 54.4 {\scriptsize[43, 66]} & 1.17 & 0.96 & 75.0 {\scriptsize[66, 84]} & 1.29 & 1.02 & 46.1 {\scriptsize[36, 57]} & 1.51 & 1.03 \\
+SnapKV & 8 & 8.01--8.02 & 0.1--0.2 & 0.55--0.62$\times$ & 57.8 {\scriptsize[47, 69]} & 1.10 & 1.04 & 75.8 {\scriptsize[68, 84]} & 4.50 & 0.70 & 74.4 {\scriptsize[65, 83]} & 1.77 & 0.79 \\
+StreamingLLM & 8 & 8.01--8.02 & 0.1--0.2 & 0.55--0.62$\times$ & 45.1 {\scriptsize[34, 56]} & 1.06 & 1.10 & 51.8 {\scriptsize[41, 63]} & 1.08 & 1.07 & 56.0 {\scriptsize[45, 67]} & 1.02 & 1.46 \\
+KV-Merge & 8 & 8.04--8.05 & 0.2--0.4 & 0.50--0.59$\times$ & 30.0 {\scriptsize[21, 40]} & 1.08 & 1.07 & 56.7 {\scriptsize[47, 67]} & 1.08 & 1.04 & 29.4 {\scriptsize[20, 39]} & 1.01 & 1.53 \\
+\midrule
+Dense & 16 & 16.00 & 0.0 & 1.00$\times$ & 58.1 {\scriptsize[50, 66]} & 1.00 & 1.00 & 80.0 {\scriptsize[74, 86]} & 1.00 & 1.00 & 75.0 {\scriptsize[69, 81]} & 1.00 & 1.00 \\
+\bottomrule
+\end{tabular}

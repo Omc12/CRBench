@@ -24,6 +24,9 @@ class ModelConfig:
     bnb_4bit_quant_type: str = "nf4"
     bnb_4bit_use_double_quant: bool = True
     device_map: Optional[str] = None
+    # Hugging Face revision (commit hash or tag) to load. Pinning it keeps a
+    # rerun on the same weights after the upstream repository changes.
+    revision: Optional[str] = None
     # RoPE scaling override, applied to the model config at load time.
     # Qwen2.5 ships max_position_embeddings=32768 and reaches 131072 only via
     # YaRN, e.g. {"rope_type": "yarn", "factor": 4.0,

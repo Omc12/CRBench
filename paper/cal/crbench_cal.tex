@@ -1,0 +1,404 @@
+% IEEE Computer Architecture Letters submission.
+% Template: IEEEtran (IEEE Computer Society journal style), as given by the
+% IEEE Template Selector for this journal.  Limit: four pages including all
+% figures, tables and references.
+\documentclass[10pt,journal,compsoc]{IEEEtran}
+
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\sys}{CRBench}
+\newcommand{\beff}{b_{\mathrm{eff}}}
+\newcommand{\xx}{$\times$}
+
+\hyphenation{Gem-ma Stream-ing-LLM Snap-KV}
+
+\begin{document}
+
+\title{\sys{}: Paired, Metadata-Charged Evaluation\\of KV-Cache Compression}
+
+\author{Om~Chimurkar%
+\IEEEcompsocitemizethanks{\IEEEcompsocthanksitem O.~Chimurkar is with the
+Newton School of Technology, Rishihood University, India.\protect\\
+E-mail: om.chimurkar2024@nst.rishihood.edu.in}}
+
+\IEEEtitleabstractindextext{%
+\begin{abstract}
+It is widely accepted that a KV-cache compression ratio does not predict what
+compression costs a serving system. What is missing is a measurement method
+that explains the gap and separates a compression failure from a model
+failure. We present \sys{}, an evaluation method with three parts: every query
+runs under the compressed cache and under an uncompressed reference on the same
+prompt, so accuracy, latency and memory are paired per query; each footprint is
+charged for the metadata needed to decode it; and each saving is labelled as
+physically realised or only computed. Applied to five methods, three models
+(2B--7B parameters) and contexts up to 128K tokens, it shows that at an
+identical 4-bit budget, accuracy varies by up to 18.7\xx{}; that metadata comes
+from three different knobs (group size, rank and index width) and ranges from
+under 0.5\% to 11\% of the footprint (21\% for a low-rank basis at short
+contexts), which separates methods that payload-only accounting ties; and that 34\% of the failed queries under compression are
+also failed by the uncompressed model. A controlled ablation traces an
+order-of-magnitude rise in time-to-first-token to device-memory
+oversubscription caused by one integration choice, not to computation.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Large language models, KV cache, compression, performance evaluation, memory
+systems.
+\end{IEEEkeywords}}
+
+\maketitle
+\IEEEdisplaynontitleabstractindextext
+
+% ---------------------------------------------------------------------------
+\IEEEraisesectionheading{\section{Introduction}\label{sec:intro}}
+
+\IEEEPARstart{T}{he} key--value (KV) cache grows linearly with context length
+and is the memory that limits long-context LLM inference, so serving systems
+manage it carefully~\cite{kwon2023pagedattention,zhong2024distserve} and a
+large literature compresses it by quantization~\cite{liu2024kivi,hooper2024kvquant},
+eviction~\cite{li2024snapkv,xiao2023streamingllm,zhang2023h2o}, merging and
+low-rank projection. These methods are usually summarized by two numbers, a
+compression ratio and a task score.
+
+That the compression ratio does not predict serving cost is no longer news.
+Gao et~al.~\cite{gao2025rethinking} show that compressed caches can lower
+throughput and lengthen outputs inside serving engines, and Agrawal and
+Mayer~\cite{agrawal2026benchmarking} report that the ratio is a poor predictor
+of end-to-end performance. We take that conclusion as given. This letter asks
+a measurement question instead: \emph{what must an evaluation record to explain
+the gap, and to tell whether a failure belongs to the compression or to the
+model?}
+
+Our answer is \sys{}, a method with three parts. (1)~\emph{Pairing:} every
+query is executed twice on the identical prompt, once with the compressed cache
+and once with the uncompressed reference, so every accuracy, latency and memory
+ratio is formed per query. (2)~\emph{Metadata charging:} a footprint includes
+the scales, bases and indices without which the payload cannot be decoded.
+(3)~\emph{Realisation labels:} each saving is marked as physically realised
+(the cache tensors shrink) or analytic (computed from the scheme while values
+stay in a wider type).
+
+Applied to 2{,}250 paired executions, it explains accuracy spread at a fixed
+budget (\S\ref{sec:acc}), metadata (\S\ref{sec:meta}), failure attribution
+(\S\ref{sec:attr}) and the divergence of the serving axes (\S\ref{sec:why}),
+including a time-to-first-token (TTFT) blow-up that an ablation traces to a
+memory-capacity cliff (\S\ref{sec:snapkv}).
+
+\emph{Scope.} All measurements come from one NVIDIA RTX~4070 SUPER (12\,GiB)
+at batch size~1, with three open-weight models of 2B to 7B parameters run in
+Hugging Face \texttt{transformers}. The conclusions are about this setting and
+about the integrations we ran. They should not be read as describing batched
+serving engines or larger models.
+
+% ---------------------------------------------------------------------------
+\section{The \sys{} Method}
+\label{sec:method}
+
+\emph{Paired execution.} For query $i$ and metric $x$ we record
+$r_{i}(x) = x_{i,\mathrm{method}} / x_{i,\mathrm{dense}}$, where both runs use
+the same prompt, model, device and session. Per configuration we report the
+geometric mean of $r_i$. The ratios are not capped, so a method can show a
+gain as well as a loss. For accuracy we report the method's absolute score and
+log the paired difference $\Delta_i = s_{i,\mathrm{method}} -
+s_{i,\mathrm{dense}}$.
+
+\emph{Effective bits.} For $N_\ell$ cache layers, $N_{kv}$ KV heads of width
+$d$ and $L$ tokens,
+\begin{equation}
+\beff = \frac{8\,(M_{\mathrm{payload}} + M_{\mathrm{meta}})}{2\,N_\ell N_{kv}\, d\, L}
+\quad \text{bits per element},
+\label{eq:beff}
+\end{equation}
+which is 16 for an FP16 cache. $M_{\mathrm{meta}}$ is every byte needed to
+decode the payload: quantization scales and zero points, low-rank bases and
+singular values, and eviction position indices.
+
+\emph{Serving metrics.} TTFT is wall-clock time from the start of prefill,
+through the compression transform, to the first generated token, with device
+synchronisation at each boundary, so transform work is charged to the method
+that does it. Decode throughput is generated tokens per second after the first.
+\emph{Peak VRAM} is the maximum of \texttt{torch.cuda.max\_memory\_allocated}
+over prefill, transform and decode, \emph{minus} the allocation measured right
+after the weights are loaded. It therefore covers the KV cache and activations,
+but not the weights. \emph{Resident KV} is the size of the cache tensors after
+the transform.
+
+\emph{Study.} The models are Gemma~4 E2B, Gemma~4 E4B and Qwen2.5-7B-Instruct,
+with weights in 4-bit NF4 so that the 128K-token runs fit in memory. The
+contexts are 2K--128K tokens for E2B and 2K--32K tokens for the other two
+models. There are five tasks: single- and multi-needle
+retrieval~\cite{kamradt2023needle}, RULER key--value retrieval and variable
+tracking~\cite{hsieh2024ruler}, and multi-hop QA. We use five context lengths
+and three samples per task and context, which gives 75 queries per model.
+Prefill is chunked, decoding is greedy, and each task has a fixed generation
+budget that is the same for every method. Each query runs under five methods at
+nominal budgets of 4 and 8 bits per element, plus the dense reference. The
+methods and the provenance of their implementations are:
+\emph{KIVI-style} quantization~\cite{liu2024kivi} (our implementation, with
+per-channel keys, per-token values and group size $G{=}64$; analytic);
+\emph{Low-Rank}, a per-head truncated SVD (ours; analytic);
+\emph{SnapKV}~\cite{li2024snapkv} (upstream scoring code, driven outside the
+fused attention path that its patch targets; realised);
+\emph{StreamingLLM}~\cite{xiao2023streamingllm} (upstream policy; realised);
+and \emph{KV-Merge}, mean-pooling of consecutive tokens (ours; realised).
+
+RULER variable tracking scores 0\% under the \emph{dense} reference on all
+three models, so we treat it as a model check rather than a task. Reported
+accuracy uses the other four tasks, which gives 60 queries per configuration,
+or 3 per task--context cell, with 95\% bootstrap intervals over queries. The
+dense reference ran twice per query (once per budget sweep), and its score
+changed on 1 of 225 queries.
+
+% ---------------------------------------------------------------------------
+\section{What the Paired Records Show}
+\label{sec:results}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig1_budget.pdf}
+\caption{Accuracy at an identical nominal 4-bit budget, with 95\% bootstrap
+intervals (60 queries each). The dashed line is the dense reference on the
+same queries. The ratio is best over worst method.}
+\label{fig:budget}
+\end{figure}
+
+\begin{table*}[t]
+\centering
+\caption{All three axes for every operating point. $\beff$ includes metadata
+(Eq.~\ref{eq:beff}); ``Meta'' is metadata's share of the footprint; ranges span
+the three models. Res.\,KV is the resident cache relative to dense. TTFT and
+Dec.\ are per-query geometric means of method/dense ratios, uncapped (above 1
+means slower TTFT or faster decode). Accuracy uses the four discriminating
+tasks, with 95\% bootstrap intervals. $^{a}$Analytic saving: the footprint is
+computed, and the resident tensors do not shrink.}
+\label{tab:results}
+\footnotesize
+\setlength{\tabcolsep}{3.1pt}
+\input{tables/results_body}
+\end{table*}
+
+\subsection{Same budget, very different accuracy}
+\label{sec:acc}
+
+Fig.~\ref{fig:budget} holds five methods at the same 4-bit budget. Their
+payloads agree to within 0.05 bits per element, yet accuracy runs from 3.2\% to
+59.2\% on Gemma~4 E2B (18.7\xx{}), from 6.6\% to 76.7\% on E4B (11.6\xx{}) and
+from 20.3\% to 75.6\% on Qwen2.5-7B (3.7\xx{}). The ordering also changes with
+the model: KIVI leads on E4B and Qwen, SnapKV on E2B, and StreamingLLM moves
+from fourth to third on Qwen. Over all 30 compressed operating points, memory
+saved and accuracy have rank correlation $\rho = -0.39$ ($p = 0.03$), so a bit
+count does not even roughly rank these methods by task ability. KV-Merge is
+our own implementation, and StreamingLLM runs inside our
+harness's position handling, so their low 4-bit scores may partly reflect the
+harness rather than the published methods.
+
+\subsection{Metadata: three knobs, not one overhead}
+\label{sec:meta}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig2_metadata.pdf}
+\caption{Each family's metadata is set by a different parameter. (a)~KIVI
+pays $32/G$ bits per element for a 16-bit scale and zero point per group of
+$G$; dots mark the measured runs ($G{=}64$). (b)~The low-rank basis is
+amortised over the sequence and shrinks with context length. An eviction index
+costs 32 bits per retained token per layer.}
+\label{fig:meta}
+\end{figure}
+
+Fig.~\ref{fig:meta} breaks metadata down by source. \emph{Group size} sets the
+cost of quantization: $32/G$ bits per element, which is 0.5 bits at $G{=}64$,
+or 11\% of the footprint at 4 bits and 5.9\% at 8 bits. \emph{Rank} sets the cost of a low-rank
+representation: the basis and singular values take $(r + rd)$ values per head,
+spread over the context, so they make up 21\% of the footprint at 2K tokens
+on the Gemma models and 1.6\% at 32K. \emph{Index width} sets the cost of
+eviction: one 32-bit position per retained token per layer, or
+$32/(2N_{kv}d)$ bits per element, which is 0.1--0.4\% here.
+
+Because these costs follow different knobs, ignoring them does not shift every
+method equally. At 4 bits the payloads lie between 4.00 and 4.05 bits per
+element, so payload accounting ties the five methods, while effective
+footprints span 4.00--4.55 bits. KIVI, level with the others on payload,
+becomes clearly the largest, and its nominal 75\% saving is really
+71.6--71.8\%.
+
+\subsection{Model failure or compression failure?}
+\label{sec:attr}
+
+The paired dense run separates the two; without it, variable tracking would
+look like a compression failure on every method. Among the four tasks we keep,
+the compressed runs scored zero on 619 queries. On 213 of these (34\%), the
+dense model also scored zero on the same prompt. On Gemma~4 E2B, dense itself
+fails 31 of 60 queries, so absolute accuracy there is bounded by the model and
+not by the cache.
+
+\subsection{Why the serving axes diverge}
+\label{sec:why}
+
+The paired records give three mechanisms. None of them can be read from a
+compression ratio.
+
+\emph{Peak memory is set by prefill.} Every transform here runs after prefill,
+when the peak has already happened. The peak-VRAM ratio is therefore
+1.00\xx{} for every method except SnapKV, whose integration \emph{raises} it
+(1.30--3.14\xx{}), even though the realised methods shrink the resident cache
+to 0.26--0.62\xx{}. Over the 18 realised operating points, $\beff$ predicts
+resident KV ($\rho = 0.62$, $p = 0.006$) but not peak VRAM ($\rho = -0.08$,
+$p = 0.77$). The analytic methods are left out of these correlations, since
+their memory is computed rather than measured. At batch size~1, a smaller cache
+helps capacity for later requests, not the peak of the current one.
+
+\emph{Transform cost is small and fades with context.} Transform time grows
+sub-linearly with prompt length (log--log slopes of 0.3--0.6 for Low-Rank SVD,
+0.04--1.6\,s in total), so TTFT ratios fall towards 1 as the
+prefill grows: on E4B, Low-Rank goes from 1.50\xx{} at 2K to 1.05\xx{} at 32K.
+Across all points, $\beff$ and the TTFT ratio are unrelated ($\rho = -0.18$,
+$p = 0.34$).
+
+\emph{Decode gains depend on the attention layout.} StreamingLLM and KV-Merge
+speed up decoding by 1.46--1.96\xx{} on Qwen2.5-7B, where all 28 layers use global attention, but
+by only 1.04--1.11\xx{} on Gemma~4. Gemma~4 mixes 512-token sliding-window
+layers with global ones and shares KV across its upper layers, so only 3 (E2B)
+and 4 (E4B) cache layers grow with the context. Evicting tokens from those
+layers removes little decode work.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig3_capacity.pdf}
+\caption{The SnapKV TTFT blow-up is a capacity cliff. (a)~On E4B every method
+stays near dense TTFT until SnapKV jumps 25\xx{} between 8K and 16K tokens;
+with its captures copied (hollow, dashed) it stays within 1.07\xx{} of dense.
+(b)~The jump comes when SnapKV's peak allocation, including weights, passes the
+12\,GiB card; dense never does, and neither does the fixed integration.
+(c)~Across all 150 method--context groups of the main sweep, the 6 groups over
+capacity are exactly the 6 with TTFT above 2.4\xx{}.}
+\label{fig:cap}
+\end{figure*}
+
+\subsection{Case study: a 30$\times$ TTFT that is not computation}
+\label{sec:snapkv}
+
+Taken as a ratio of mean TTFTs over all contexts, SnapKV costs 30\xx{} dense
+on Gemma~4 E4B but 1.04\xx{} on E2B with the same code (per-query geometric
+means: 4.7\xx{} and 1.1\xx{}, Table~\ref{tab:results}). The paired records
+localise the cost (Fig.~\ref{fig:cap}): not the transform (at most 0.15\,s)
+but the \emph{prefill}, 3.6\,s dense against 123\,s at 16K tokens. Our integration records the observation-window inputs at
+every attention layer by slicing each prefill chunk's hidden states. A slice is
+a view, so it keeps the whole 2{,}048-token chunk alive, for up to 8 chunks per
+layer, about $N_{\mathrm{layers}} \cdot \min(L, 8C) \cdot h \cdot 2$ extra
+bytes for chunk size $C$ and hidden size $h$.
+
+Architecture decides whether that fits. E4B has 42 layers with $h{=}2560$ and
+8.7\,GiB of NF4 weights, so it crosses 12\,GiB at 16K tokens. E2B has 35
+layers with $h{=}1536$ and 6.3\,GiB of weights, and peaks at 10.1\,GiB even at
+128K. Qwen2.5-7B crosses at 32K (18\xx{}). Past capacity, the Windows driver's
+system-memory fallback raises no out-of-memory error. It places the overflow
+in host memory, and prefill runs at PCIe speed.
+
+\emph{Controlled ablation.} We changed one line to copy each capture instead
+of keeping a view, and reran SnapKV paired with dense on the same queries and
+pinned weights. With views, the slowdown reappears exactly
+where the peak passes the card: E4B runs at 1.01\xx{} dense at 8K (10.9\,GiB)
+but 37\xx{} at 16K (12.9\,GiB), and Qwen2.5-7B at 13\xx{} at 32K
+(14.2\,GiB; $n{=}4$ per cell). With copies, the peak stays within 7\% of
+dense and below 10.3\,GiB, and TTFT is 1.01--1.07\xx{} dense on E4B at
+8K--32K and on Qwen at 32K ($n{=}15$ per cell). The fixed SnapKV also decodes
+3.3\xx{} faster than dense on Qwen, where the view version was 3.7\xx{}
+slower. Selection is unchanged: 119 of 120 paired scores match the original
+sweep. The 30\xx{} belongs to one integration choice on this device, not to
+SnapKV; the silent fallback turned an out-of-memory error into a slowdown.
+
+% ---------------------------------------------------------------------------
+\section{Guidance}
+\label{sec:guidance}
+
+\emph{For compression papers.}
+(1)~Report $\beff$ with metadata, and name the parameter that sets it (group
+size, rank or index width).
+(2)~Run an uncompressed reference on every query, and report the queries it
+also fails.
+(3)~Measure TTFT from the start of prefill to the first token, transform
+included, and report it per context length rather than averaged.
+(4)~Label each saving as realised or analytic, and report resident and peak
+memory separately.
+(5)~Report absolute peak allocation against device capacity, so that a silent
+spill to host memory cannot pass as a slow method.
+
+\emph{For serving engineers.}
+For capacity, compare the resident KV of realised methods; analytic savings
+free no memory until a kernel exists. For latency, measure TTFT on the
+integration you will deploy, at your longest context, and check headroom. For
+decode, eviction pays off only when most layers keep a full global cache. For
+accuracy, measure on your target model; the method ordering changed with the
+model.
+
+% ---------------------------------------------------------------------------
+\section{Related Work}
+\label{sec:related}
+
+\begin{table}[t]
+\centering
+\caption{What each study records. ``n/s'' means not stated. $^{b}$Batch
+size 1. $^{c}$Fixed generation budget with greedy decoding. $^{d}$KIVI and
+Low-Rank savings are analytic. $^{e}$Measured compression rates include it
+implicitly, without attributing it to a source.}
+\label{tab:related}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & Gao~\cite{gao2025rethinking} & A\&M~\cite{agrawal2026benchmarking} & \sys{} \\
+\midrule
+Serving engine                    & yes & no  & no \\
+Batching                          & yes & n/s & no$^{b}$ \\
+Output-length effects             & yes & no  & no$^{c}$ \\
+Quality and cost on same queries  & no  & no  & yes \\
+Quality vs.\ dense per query      & yes & no  & yes \\
+Latency/memory vs.\ dense per query & no & no & yes \\
+KV memory measured                & no  & yes & 3 of 5$^{d}$ \\
+Metadata attributed by source     & no  & no$^{e}$ & yes \\
+Capacity-cliff check              & no  & no  & yes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:related} compares \sys{} with the two closest studies. Gao
+et~al.~\cite{gao2025rethinking} run compression inside serving engines with
+batching. They find that throughput gains can vanish and outputs can grow
+longer, and they identify per-sample ``negative samples'' where compression
+hurts accuracy. Their throughput, latency and accuracy come from different
+workloads, and they do not report memory. Agrawal and
+Mayer~\cite{agrawal2026benchmarking} run Llama-3.1-8B and Mistral-7B on one
+A100 and measure TTFT, output throughput, prefill KV memory and realised
+compression rate per context bucket. They report quality on six LongBench
+datasets and system cost on three others, at the dataset level against an
+uncompressed baseline. Their measured rates already absorb metadata (KIVI at
+4 bits compresses 3.2\xx{}, not 4\xx{}), but they do not say where it comes
+from. They also find that compression barely moves TTFT, which matches our
+results everywhere except past the device's capacity. Both studies measure at
+a scale we do not. \sys{} adds pairing of quality and serving metrics on the
+same queries, metadata attributed to its source, and a capacity check.
+
+% ---------------------------------------------------------------------------
+\section{Conclusion}
+
+A compression ratio leaves out metadata, prefill-time peaks, the attention
+layout and device capacity. \sys{} records each of them against a dense run of
+the same query, which turns ``the ratio does not predict cost'' into specific,
+checkable reasons. The per-query records and the scripts that reproduce every
+number and figure in this letter are available at
+\url{https://github.com/Omc12/CRBench}.
+
+\section*{Acknowledgment}
+Generative AI tools assisted with editing the text. All measurements, analyses
+and conclusions are the author's, who takes full responsibility for them.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

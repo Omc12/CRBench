@@ -197,6 +197,13 @@ class EvictionKVAdapter(BaseContextAdapter):
         self.kernel_size = int(self.config.get("kernel_size", kernel_size))
         self.pooling = self.config.get("pooling", pooling)
         self.retention_ratio = float(self.config.get("retention_ratio", retention_ratio))
+        # A slice of a prefill chunk is a view, and a view keeps the whole
+        # chunk's storage alive: up to _MAX_CAPTURES_PER_MODULE full chunks of
+        # hidden states per attention layer.  On Gemma 4 E4B at 16K tokens that
+        # was 3.1 GiB of extra peak allocation, enough to overflow a 12 GiB card
+        # into host memory.  Captures are therefore copied by default; the old
+        # behaviour is kept behind this flag only so that it can be measured.
+        self.retain_chunk_views = bool(self.config.get("retain_chunk_views", False))
         self.max_tokens_retained: Optional[int] = None
         self._observation: Dict[int, List[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]]] = {}
         self._num_modules: int = 0
@@ -251,6 +258,11 @@ class EvictionKVAdapter(BaseContextAdapter):
     # SnapKV needs the observation window's post-RoPE queries              #
     # ------------------------------------------------------------------ #
 
+    def _keep(self, t: torch.Tensor) -> torch.Tensor:
+        """Detach a capture, copying it so it does not pin its parent chunk."""
+        t = t.detach()
+        return t if self.retain_chunk_views else t.clone()
+
     def _record(self, module_idx: int, hidden: torch.Tensor,
                 cos: torch.Tensor, sin: torch.Tensor) -> None:
         """Append one observation per call of this attention module.
@@ -296,8 +308,8 @@ class EvictionKVAdapter(BaseContextAdapter):
                 pos_emb = kwargs.get("position_embeddings")
                 if pos_emb is not None:
                     cos, sin = pos_emb
-                    self._record(_idx, hidden[:, -w:, :].detach(),
-                                 cos[:, -w:, :].detach(), sin[:, -w:, :].detach())
+                    self._record(_idx, self._keep(hidden[:, -w:, :]),
+                                 self._keep(cos[:, -w:, :]), self._keep(sin[:, -w:, :]))
                     return None
 
                 # Some architectures hand the attention module `position_ids` and
@@ -314,7 +326,7 @@ class EvictionKVAdapter(BaseContextAdapter):
                     cos, sin = rotary(hidden, pos_ids[:, -w:])
                 except Exception:
                     return None
-                self._record(_idx, hidden[:, -w:, :].detach(), cos.detach(), sin.detach())
+                self._record(_idx, self._keep(hidden[:, -w:, :]), cos.detach(), sin.detach())
                 return None
 
             self.hooks.append(attn.register_forward_pre_hook(capture, with_kwargs=True))

@@ -108,9 +108,12 @@ class BenchmarkRunner:
         print(f"[*] Loading model: {model_name} on {self.device}...", flush=True)
         
         try:
+            revision = getattr(self.config.model, "revision", None)
+            rev_kw: Dict[str, Any] = {"revision": revision} if revision else {}
             self.tokenizer = AutoTokenizer.from_pretrained(
                 model_name,
-                trust_remote_code=self.config.model.trust_remote_code
+                trust_remote_code=self.config.model.trust_remote_code,
+                **rev_kw,
             )
             if self.tokenizer.pad_token is None:
                 self.tokenizer.pad_token = self.tokenizer.eos_token
@@ -126,6 +129,7 @@ class BenchmarkRunner:
                 "torch_dtype": torch_dtype,
                 "trust_remote_code": self.config.model.trust_remote_code,
                 "low_cpu_mem_usage": True,
+                **rev_kw,
             }
 
             if self.config.model.attn_implementation:
@@ -137,7 +141,8 @@ class BenchmarkRunner:
             if self.config.model.rope_scaling or self.config.model.config_overrides:
                 from transformers import AutoConfig
                 hf_cfg = AutoConfig.from_pretrained(
-                    model_name, trust_remote_code=self.config.model.trust_remote_code
+                    model_name, trust_remote_code=self.config.model.trust_remote_code,
+                    **rev_kw,
                 )
                 for key, value in (self.config.model.config_overrides or {}).items():
                     setattr(hf_cfg, key, value)
